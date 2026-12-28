@@ -31,6 +31,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: AppImage
+          retention-days: 1
           path: build/*.AppImage
 
       - name: Update the "latest" pre-release

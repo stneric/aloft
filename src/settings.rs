@@ -158,6 +158,24 @@ impl Window {
             .build();
         saver.add(&idle);
 
+        let fullscreen = switch_row(
+            t(
+                "Not while an app is fullscreen",
+                "Nicht bei Vollbild-Apps starten",
+            ),
+            t(
+                "For games, KDE Plasma only",
+                "Für Spiele, nur unter KDE Plasma",
+            ),
+            cfg.skip_fullscreen,
+        );
+        connect_switch(&fullscreen, core, |c, v| c.skip_fullscreen = v);
+        enabled
+            .bind_property("active", &fullscreen, "sensitive")
+            .sync_create()
+            .build();
+        saver.add(&fullscreen);
+
         let stop = spin_row(
             t("Stop after (minutes)", "Beenden nach (Minuten)"),
             t(

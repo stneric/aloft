@@ -21,6 +21,8 @@ pub struct Service {
     session_manual: Cell<bool>,
     hold: RefCell<Option<gio::ApplicationHoldGuard>>,
     locked: Cell<bool>,
+    /// Bumped on every idle event, so a check that is still running can tell it is outdated.
+    idle_round: Cell<u32>,
     fresh: Cell<bool>,
     signals: RefCell<Vec<gio::SignalSubscriptionId>>,
     bus: RefCell<Option<gio::DBusConnection>>,
@@ -54,6 +56,7 @@ pub fn run(render: Option<Gpu>) -> glib::ExitCode {
         session_manual: Cell::new(false),
         hold: RefCell::new(None),
         locked: Cell::new(false),
+        idle_round: Cell::new(0),
         fresh: Cell::new(true),
         signals: RefCell::new(Vec::new()),
         bus: RefCell::new(None),
@@ -241,10 +244,12 @@ impl Service {
             if crate::media::debug() {
                 eprintln!("aloft: idle event {ev:?}");
             }
+            let round = s.idle_round.get().wrapping_add(1);
+            s.idle_round.set(round);
             match ev {
                 IdleEvent::Idle => {
                     if s.cfg.borrow().enabled && !s.locked.get() {
-                        s.start_session(false);
+                        s.start_unless_blocked(round);
                     }
                 }
                 IdleEvent::Active => {
@@ -258,6 +263,48 @@ impl Service {
             eprintln!("aloft: no idle detection available (needs ext-idle-notify-v1 or GNOME)");
         }
         self.idle.replace(Some(watcher));
+    }
+
+    /// The compositor reports idle only once, so while something blocks the
+    /// start, look again until it is gone and then wait a full idle period.
+    fn start_unless_blocked(self: &Rc<Self>, round: u32) {
+        let w = self.weak();
+        glib::spawn_future_local(async move {
+            let mut waited = false;
+            loop {
+                let Some(s) = w.upgrade() else { return };
+                let fullscreen = s.cfg.borrow().skip_fullscreen;
+                drop(s);
+                let blocked = crate::blockers::check(fullscreen).await;
+                let Some(s) = w.upgrade() else { return };
+                if s.idle_round.get() != round {
+                    return;
+                }
+                match blocked {
+                    Some(why) => {
+                        if crate::media::debug() {
+                            eprintln!("aloft: not starting: {why}");
+                        }
+                        waited = true;
+                    }
+                    None if waited => {
+                        let ms = idle_ms(s.cfg.borrow().idle_minutes);
+                        if let Some(watcher) = s.idle.borrow().as_ref() {
+                            watcher.set_timeout(ms);
+                        }
+                        return;
+                    }
+                    None => {
+                        if s.cfg.borrow().enabled && !s.locked.get() {
+                            s.start_session(false);
+                        }
+                        return;
+                    }
+                }
+                drop(s);
+                glib::timeout_future_seconds(30).await;
+            }
+        });
     }
 
     fn setup_lock_monitor(self: &Rc<Self>) {

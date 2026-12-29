@@ -1,4 +1,5 @@
 mod app;
+mod blockers;
 mod config;
 mod download;
 mod gpu;
